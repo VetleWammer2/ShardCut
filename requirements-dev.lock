@@ -1,0 +1,7 @@
+# Direct development dependencies for ShardCut v0.1.
+# Runtime PyTorch is intentionally not pinned; CI installs the current stable CPU wheel.
+build==1.3.0
+mypy==1.17.1
+pytest==8.4.1
+pytest-timeout==2.4.0
+ruff==0.12.8
