@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from shardcut.incident.parser import (
     IncidentParseError,
     load_incident,
     load_json_object,
+    load_rank_events,
     parse_event_file,
     parse_event_file_detailed,
 )
@@ -118,6 +120,47 @@ def test_json_reader_wraps_oversized_integer_conversion(tmp_path: Path) -> None:
 
     with pytest.raises(IncidentParseError, match="invalid JSON number"):
         load_json_object(oversized)
+
+
+def test_json_reader_rejects_a_symlink_even_when_target_is_contained(tmp_path: Path) -> None:
+    target = tmp_path / "target.json"
+    target.write_text('{"schema_version": 1}', encoding="utf-8")
+    linked = tmp_path / "linked.json"
+    try:
+        linked.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"file symlinks are unavailable: {error}")
+
+    with pytest.raises(IncidentParseError, match="regular non-symlink"):
+        load_json_object(linked)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="named pipes are POSIX filesystem objects")
+def test_json_reader_rejects_a_fifo_without_opening_it(tmp_path: Path) -> None:
+    fifo = tmp_path / "manifest.json"
+    os.mkfifo(fifo)
+
+    with pytest.raises(IncidentParseError, match="regular non-symlink"):
+        load_json_object(fifo)
+
+
+def test_rank_loader_probes_only_bounded_rank_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ranks = tmp_path / "ranks"
+    ranks.mkdir()
+    (ranks / "rank-000.jsonl").write_bytes(_line(_event_dict()))
+    (ranks / "rank-999.jsonl").write_text("ignored", encoding="utf-8")
+
+    def fail_unbounded_enumeration(_path: Path) -> object:
+        raise AssertionError("untrusted ranks directory must not be enumerated")
+
+    monkeypatch.setattr(Path, "iterdir", fail_unbounded_enumeration)
+
+    events, truncated = load_rank_events(tmp_path)
+
+    assert tuple(events) == (0,)
+    assert not truncated
 
 
 def test_jsonl_reader_wraps_oversized_integer_conversion(tmp_path: Path) -> None:

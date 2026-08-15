@@ -610,11 +610,30 @@ def terminate_process_tree(
         kill_process_group = cast(Callable[[int, int], None], os.__dict__["killpg"])
         with suppress(ProcessLookupError):
             kill_process_group(group_id, signal.SIGTERM)
-        try:
-            process.wait(timeout=grace_seconds)
-        except subprocess.TimeoutExpired:
+        deadline = time.monotonic() + max(0.0, grace_seconds)
+        while True:
+            # Reap the direct launcher promptly, but do not use its exit as
+            # evidence that torchrun's worker process group is empty.
+            process.poll()
+            try:
+                kill_process_group(group_id, 0)
+            except ProcessLookupError:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                with suppress(ProcessLookupError):
+                    kill_process_group(
+                        group_id,
+                        cast(int, getattr(signal, "SIGKILL", signal.SIGTERM)),
+                    )
+                break
+            time.sleep(min(0.05, remaining))
+        if process.poll() is None:
             with suppress(ProcessLookupError):
-                kill_process_group(group_id, cast(int, getattr(signal, "SIGKILL", signal.SIGTERM)))
+                kill_process_group(
+                    group_id,
+                    cast(int, getattr(signal, "SIGKILL", signal.SIGTERM)),
+                )
     try:
         process.wait(timeout=max(1.0, grace_seconds))
     except subprocess.TimeoutExpired:

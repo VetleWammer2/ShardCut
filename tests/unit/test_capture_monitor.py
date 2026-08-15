@@ -321,6 +321,13 @@ time.sleep(30)
 
 
 def _pid_exists(pid: int) -> bool:
+    if os.name != "nt":
+        proc_stat = Path(f"/proc/{pid}/stat")
+        try:
+            if proc_stat.is_file() and proc_stat.read_text(encoding="utf-8").split()[2] == "Z":
+                return False
+        except (OSError, IndexError):
+            pass
     try:
         os.kill(pid, 0)
     except OSError:
@@ -363,3 +370,45 @@ time.sleep(60)
     finally:
         if process.poll() is None:
             process.kill()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group escalation regression")
+def test_process_tree_cleanup_escalates_after_launcher_exits(tmp_path: Path) -> None:
+    ready_path = tmp_path / "descendant.ready"
+    child_code = (
+        "import pathlib, signal, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"pathlib.Path({str(ready_path)!r}).write_text('ready', encoding='utf-8'); "
+        "time.sleep(60)"
+    )
+    parent_code = (
+        "import subprocess, sys; "
+        f"child = subprocess.Popen([sys.executable, '-c', {child_code!r}], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        "print(child.pid, flush=True)"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", parent_code],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    assert process.stdout is not None
+    descendant_pid = int(process.stdout.readline().decode("ascii").strip())
+    try:
+        process.wait(timeout=5)
+        deadline = time.monotonic() + 5
+        while not ready_path.is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert ready_path.is_file()
+
+        terminate_process_tree(process, grace_seconds=0.1)
+
+        deadline = time.monotonic() + 5
+        while _pid_exists(descendant_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _pid_exists(descendant_pid)
+    finally:
+        if _pid_exists(descendant_pid):
+            os.kill(descendant_pid, signal.SIGKILL)

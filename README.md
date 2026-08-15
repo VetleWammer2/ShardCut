@@ -170,6 +170,13 @@ reproduce on all three configured verification attempts; a lower explicit
 true only when every configured attempt reproduced, so an accepted flaky result is never presented
 as deterministic. Inconclusive runs never count as success.
 
+Both `shardcut verify --attempts N` and the generated `test_repro.py` apply the proof's
+`required_successful_reproductions` threshold across fresh, independent executions. If that field is
+absent from an early schema-v1 bundle, verification retains the legacy rule that every attempt in
+the current invocation must reproduce. The standalone test uses the recorded
+`verification_attempt_count`; older bundles without that count run once, matching their original
+behavior.
+
 ## Generated output
 
 The reproducer imports only Python's standard library and PyTorch. It initializes a bounded default

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import re
+import stat
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,8 +20,6 @@ from shardcut.incident.schema import (
     UnsupportedSchemaVersionError,
     validate_schema_version,
 )
-
-_RANK_FILE = re.compile(r"rank-(\d{3})\.jsonl\Z")
 
 
 class IncidentParseError(ValueError):
@@ -95,10 +93,8 @@ def _decode_json(data: bytes, *, description: str) -> object:
 def _read_bounded(path: Path, *, maximum_bytes: int) -> bytes:
     if maximum_bytes < 1:
         raise ValueError("maximum_bytes must be positive")
-    try:
-        size = path.stat().st_size
-    except OSError as error:
-        raise IncidentParseError(f"cannot stat {path}: {error}") from error
+    size = _regular_file_size(path)
+    assert size is not None
     if size > maximum_bytes:
         raise IncidentLimitError(
             f"{path} is {size} bytes, exceeding the {maximum_bytes}-byte limit"
@@ -115,6 +111,22 @@ def _read_bounded(path: Path, *, maximum_bytes: int) -> bytes:
             f"{path} grew beyond the {maximum_bytes}-byte limit while being read"
         )
     return data
+
+
+def _regular_file_size(path: Path, *, required: bool = True) -> int | None:
+    """Return a file's size without following links or opening special files."""
+
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError as error:
+        if not required:
+            return None
+        raise IncidentParseError(f"required incident file is missing: {path}") from error
+    except OSError as error:
+        raise IncidentParseError(f"cannot stat {path}: {error}") from error
+    if not stat.S_ISREG(metadata.st_mode):
+        raise IncidentParseError(f"incident input must be a regular non-symlink file: {path}")
+    return metadata.st_size
 
 
 def _require_contained(root: Path, path: Path) -> Path:
@@ -135,9 +147,7 @@ def load_json_object(
     """Load one bounded JSON object without accepting duplicate keys or NaN."""
 
     file_path = Path(path)
-    if not file_path.exists():
-        if required:
-            raise IncidentParseError(f"required incident file is missing: {file_path}")
+    if _regular_file_size(file_path, required=required) is None:
         return {}
     value = _decode_json(
         _read_bounded(file_path, maximum_bytes=maximum_bytes),
@@ -167,10 +177,8 @@ def parse_event_file_detailed(
     if any(limit < 1 for limit in (maximum_file_bytes, maximum_line_bytes, maximum_events)):
         raise ValueError("parser limits must be positive")
     file_path = Path(path)
-    try:
-        initial_size = file_path.stat().st_size
-    except OSError as error:
-        raise IncidentParseError(f"cannot stat {file_path}: {error}") from error
+    initial_size = _regular_file_size(file_path)
+    assert initial_size is not None
     if initial_size > maximum_file_bytes:
         raise IncidentLimitError(
             f"{file_path} is {initial_size} bytes, exceeding the "
@@ -259,27 +267,24 @@ def load_rank_events(
 
     incident_path = Path(incident_directory)
     ranks_path = incident_path / "ranks"
-    if not ranks_path.is_dir():
+    try:
+        ranks_metadata = ranks_path.lstat()
+    except FileNotFoundError:
         return {}, ()
+    except OSError as error:
+        raise IncidentParseError(f"cannot stat {ranks_path}: {error}") from error
+    if not stat.S_ISDIR(ranks_metadata.st_mode):
+        raise IncidentParseError(f"incident ranks path is not a regular directory: {ranks_path}")
     _require_contained(incident_path.resolve(), ranks_path)
     rank_paths: list[tuple[int, Path]] = []
-    try:
-        entries = list(ranks_path.iterdir())
-    except OSError as error:
-        raise IncidentParseError(f"cannot enumerate {ranks_path}: {error}") from error
-    for path in entries:
-        match = _RANK_FILE.fullmatch(path.name)
-        if match is None:
+    # The v0.1 bound lets us avoid enumerating an attacker-controlled directory.
+    # Probe only the eight names that can ever be semantically meaningful.
+    for rank in range(MAX_WORLD_SIZE):
+        path = ranks_path / f"rank-{rank:03d}.jsonl"
+        if _regular_file_size(path, required=False) is None:
             continue
-        if not path.is_file():
-            raise IncidentParseError(f"rank trace is not a regular file: {path}")
         safe_path = _require_contained(incident_path.resolve(), path)
-        rank = int(match.group(1))
-        if rank >= MAX_WORLD_SIZE:
-            raise IncidentParseError(f"rank filename {path.name} exceeds the v0.1 rank bound")
         rank_paths.append((rank, safe_path))
-    if len(rank_paths) > MAX_WORLD_SIZE:
-        raise IncidentLimitError(f"incident contains more than {MAX_WORLD_SIZE} rank trace files")
 
     events_by_rank: dict[int, tuple[CollectiveEvent, ...]] = {}
     truncated_ranks: list[int] = []
@@ -338,16 +343,11 @@ def load_incident(
     incident_path = Path(incident_directory).resolve()
     if not incident_path.is_dir():
         raise IncidentParseError(f"incident directory does not exist: {incident_path}")
-    artifact_paths = {
-        name: _require_contained(incident_path, incident_path / name)
-        for name in (
-            "manifest.json",
-            "command.json",
-            "environment.json",
-            "status.json",
-        )
-        if (incident_path / name).exists()
-    }
+    artifact_paths: dict[str, Path] = {}
+    for name in ("manifest.json", "command.json", "environment.json", "status.json"):
+        candidate = incident_path / name
+        if _regular_file_size(candidate, required=False) is not None:
+            artifact_paths[name] = _require_contained(incident_path, candidate)
     manifest = load_json_object(
         artifact_paths.get("manifest.json", incident_path / "manifest.json"),
         maximum_bytes=maximum_metadata_file_bytes,
