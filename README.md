@@ -111,9 +111,8 @@ python -m pip install -e .
 
 PyPI publication is outside the v0.1 scope.
 
-The runtime declaration stays broad at `torch>=2.1` because ShardCut uses documented distributed
-APIs rather than release-private internals. CI currently validates the latest stable CPU wheel;
-older stable releases are not yet matrix-tested, and NCCL validation remains separate.
+The runtime floor is `torch>=2.1`. CI validates `torch==2.1.*` and the latest stable CPU wheel;
+NCCL validation remains separate.
 
 ## Supported scope
 

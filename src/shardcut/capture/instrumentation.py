@@ -245,7 +245,9 @@ def _invocation_metadata(
         reduce_op = _canonical_reduce_op(op, dist)
     source_rank: int | None = None
     if operation == "broadcast":
-        source = arguments.get("src", arguments.get("group_src"))
+        source = arguments.get("src")
+        if source is None:
+            source = arguments.get("group_src")
         if source is None and len(args) > 1:
             source = args[1]
         if source is not None:
