@@ -112,6 +112,33 @@ def test_original_exception_is_reraised_and_recorded(
     assert events[0]["source_rank"] == 0
 
 
+def test_group_relative_broadcast_source_is_recorded(
+    capture_environment: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broadcast(
+        tensor: torch.Tensor,
+        src: int | None = None,
+        group: Any = None,
+        async_op: bool = False,
+        group_src: int | None = None,
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(dist, "broadcast", broadcast)
+    monkeypatch.setattr(distributed_c10d, "broadcast", broadcast)
+    instrumentation = CollectiveInstrumentation(
+        TraceWriter(capture_environment, 0), "session", 1
+    ).install()
+    try:
+        dist.broadcast(torch.zeros(1), group_src=1)
+    finally:
+        instrumentation.uninstall()
+
+    events = _events(capture_environment)
+    assert [event["phase"] for event in events] == ["begin", "return"]
+    assert events[0]["source_rank"] == 1
+
+
 def test_non_default_process_group_is_not_captured(
     capture_environment: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
